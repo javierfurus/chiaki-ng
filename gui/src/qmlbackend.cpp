@@ -1,5 +1,8 @@
 #include "qmlbackend.h"
 #include "qmlsettings.h"
+#ifdef Q_OS_LINUX
+#include "irisdecoder.h"
+#endif
 #include "qmlmainwindow.h"
 #include "streamsession.h"
 #include "controllermanager.h"
@@ -1035,6 +1038,20 @@ void QmlBackend::createSession(const StreamSessionConnectInfo &connect_info)
             session_info.hw_decoder.clear();
         }
     };
+#ifdef Q_OS_LINUX
+    const ChiakiCodec codec = chiaki_target_is_ps5(session_info.target)
+        ? session_info.video_profile.codec : CHIAKI_CODEC_H264;
+    if (session_info.hw_decoder == "v4l2m2m" && !chiaki_ffmpeg_decoder_v4l2m2m_available(codec)) {
+        qCInfo(chiakiGui) << "V4L2 M2M unavailable for this stream codec, falling back to auto";
+        session_info.hw_decoder = "auto";
+    }
+    if (session_info.hw_decoder == "auto" && IrisDecoder::detect() == IrisDecoder::Device::Sm8250) {
+        session_info.hw_decoder_fallbacks = IrisDecoder::candidates(availableDecoders, codec);
+        session_info.hw_decoder = session_info.hw_decoder_fallbacks.takeFirst();
+        qCInfo(chiakiGui) << "SM8250 Iris detected, auto decoder selecting"
+                          << (session_info.hw_decoder.isEmpty() ? "software" : session_info.hw_decoder);
+    }
+#endif
     if(session_info.hw_decoder == "auto")
     {
         session_info.hw_decoder = QString();
@@ -1120,7 +1137,7 @@ void QmlBackend::createSession(const StreamSessionConnectInfo &connect_info)
         return;
     }
 
-    connect(session, &StreamSession::FfmpegFrameAvailable, frame_thread->parent(), [this, use_opengl_renderer]() {
+    connect(session, &StreamSession::FfmpegFrameAvailable, frame_thread->parent(), [this, use_opengl_renderer, first_frame = true]() mutable {
         ChiakiFfmpegDecoder *decoder = session->GetFfmpegDecoder();
         if (!decoder) {
             qCCritical(chiakiGui) << "Session has no FFmpeg decoder";
@@ -1130,6 +1147,12 @@ void QmlBackend::createSession(const StreamSessionConnectInfo &connect_info)
         ChiakiFfmpegFrame frame = chiaki_ffmpeg_decoder_pull_frame(decoder, &frames_lost);
         if (!frame.frame)
             return;
+        if (first_frame) {
+            const char *format = av_get_pix_fmt_name(static_cast<AVPixelFormat>(frame.frame->format));
+            CHIAKI_LOGI(decoder->log, "First decoded frame: decoder=%s format=%s size=%dx%d",
+                        decoder->av_codec->name, format ? format : "unknown", frame.frame->width, frame.frame->height);
+            first_frame = false;
+        }
         logDecoderDeliveryStats(static_cast<qint64>(chiaki_time_now_monotonic_us()), frames_lost, frame.recovered);
         logDecoderFramePtsStats(static_cast<qint64>(chiaki_time_now_monotonic_us()), frame.pts, frame.duration);
         if (frame.recovered)

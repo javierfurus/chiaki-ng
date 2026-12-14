@@ -161,6 +161,63 @@ static MunitResult test_duration_120fps(const MunitParameter params[], void *use
 	return MUNIT_OK;
 }
 
+static MunitResult test_v4l2m2m_availability(const MunitParameter params[], void *user)
+{
+	(void)params;
+	(void)user;
+
+	bool h264 = chiaki_ffmpeg_decoder_v4l2m2m_available(CHIAKI_CODEC_H264);
+	bool hevc = chiaki_ffmpeg_decoder_v4l2m2m_available(CHIAKI_CODEC_H265);
+#if defined(__linux__) && !defined(__ANDROID__)
+	munit_assert_int(h264, ==, avcodec_find_decoder_by_name("h264_v4l2m2m") != NULL);
+	munit_assert_int(hevc, ==, avcodec_find_decoder_by_name("hevc_v4l2m2m") != NULL);
+#else
+	munit_assert_false(h264);
+	munit_assert_false(hevc);
+#endif
+	munit_assert_false(chiaki_ffmpeg_decoder_v4l2m2m_available(CHIAKI_CODEC_H265_HDR));
+	return MUNIT_OK;
+}
+
+static MunitResult test_v4l2m2m_rejects_hdr(const MunitParameter params[], void *user)
+{
+	(void)params;
+	(void)user;
+
+	ChiakiFfmpegDecoder decoder = {0};
+	ChiakiLog log;
+	chiaki_log_init(&log, 0, NULL, NULL);
+	ChiakiErrorCode err = chiaki_ffmpeg_decoder_init(&decoder, &log,
+		CHIAKI_CODEC_H265_HDR, 60, "v4l2m2m", NULL, NULL, NULL);
+	munit_assert_int(err, !=, CHIAKI_ERR_SUCCESS);
+	munit_assert_null(decoder.codec_context);
+	munit_assert_null(decoder.hw_device_ctx);
+	return MUNIT_OK;
+}
+
+static MunitResult test_v4l2m2m_pixel_format(const MunitParameter params[], void *user)
+{
+	(void)params;
+	(void)user;
+
+	if(!chiaki_ffmpeg_decoder_v4l2m2m_available(CHIAKI_CODEC_H264))
+		return MUNIT_SKIP;
+
+	ChiakiFfmpegDecoder decoder = {0};
+	decoder.av_codec = avcodec_find_decoder_by_name("h264_v4l2m2m");
+	decoder.codec_context = avcodec_alloc_context3(decoder.av_codec);
+	munit_assert_not_null(decoder.codec_context);
+	munit_assert_int(chiaki_mutex_init(&decoder.mutex, false), ==, CHIAKI_ERR_SUCCESS);
+
+	decoder.codec_context->pix_fmt = AV_PIX_FMT_NONE;
+	munit_assert_int(chiaki_ffmpeg_decoder_get_pixel_format(&decoder), ==, AV_PIX_FMT_NV12);
+	decoder.codec_context->pix_fmt = AV_PIX_FMT_YUV420P;
+	munit_assert_int(chiaki_ffmpeg_decoder_get_pixel_format(&decoder), ==, AV_PIX_FMT_YUV420P);
+
+	chiaki_ffmpeg_decoder_fini(&decoder);
+	return MUNIT_OK;
+}
+
 MunitTest tests_ffmpegdecoder[] = {
 	{
 		"/pts_from_best_effort",
@@ -195,6 +252,21 @@ MunitTest tests_ffmpegdecoder[] = {
 	{
 		"/duration_120fps",
 		test_duration_120fps,
+		NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL
+	},
+	{
+		"/v4l2m2m_availability",
+		test_v4l2m2m_availability,
+		NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL
+	},
+	{
+		"/v4l2m2m_rejects_hdr",
+		test_v4l2m2m_rejects_hdr,
+		NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL
+	},
+	{
+		"/v4l2m2m_pixel_format",
+		test_v4l2m2m_pixel_format,
 		NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL
 	},
 	{ NULL, NULL, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL }

@@ -1,5 +1,8 @@
 #include "qmlsettings.h"
 #include "sessionlog.h"
+#ifdef Q_OS_LINUX
+#include "irisdecoder.h"
+#endif
 
 #include <QSet>
 #include <QKeySequence>
@@ -1706,6 +1709,12 @@ QStringList QmlSettings::availableDecoders() const
         if (allowed.contains(name) && hwDecoderRuntimeAvailable(name))
             out.append(name);
     }
+#ifdef Q_OS_LINUX
+    if (IrisDecoder::detect() != IrisDecoder::Device::Unavailable
+            && (chiaki_ffmpeg_decoder_v4l2m2m_available(CHIAKI_CODEC_H264)
+                || chiaki_ffmpeg_decoder_v4l2m2m_available(CHIAKI_CODEC_H265)))
+        out.append("v4l2m2m");
+#endif
     out.append("auto");
     return out;
 }

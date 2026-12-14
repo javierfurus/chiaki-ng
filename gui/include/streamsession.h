@@ -73,6 +73,7 @@ class SdeckHapticsWorker;
 		QMap<Qt::Key, int> key_map;
 		Decoder decoder;
 		QString hw_decoder;
+		QStringList hw_decoder_fallbacks;
 		AVBufferRef *hw_device_ctx;
 		QString audio_out_device;
 		QString audio_in_device;

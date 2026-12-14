@@ -4,6 +4,40 @@
 #include <libavcodec/avcodec.h>
 #include <libavutil/pixdesc.h>
 #include <math.h>
+#include <string.h>
+
+static const char *v4l2m2m_decoder_name(ChiakiCodec codec)
+{
+#if defined(__linux__) && !defined(__ANDROID__)
+	switch(codec)
+	{
+		case CHIAKI_CODEC_H264:
+			return "h264_v4l2m2m";
+		case CHIAKI_CODEC_H265:
+			return "hevc_v4l2m2m";
+		default:
+			break;
+	}
+#else
+	(void)codec;
+#endif
+	return NULL;
+}
+
+CHIAKI_EXPORT bool chiaki_ffmpeg_decoder_v4l2m2m_available(ChiakiCodec codec)
+{
+	const char *name = v4l2m2m_decoder_name(codec);
+#if LIBAVCODEC_VERSION_INT < AV_VERSION_INT(58, 10, 100)
+	avcodec_register_all();
+#endif
+	return name && avcodec_find_decoder_by_name(name);
+}
+
+static bool uses_v4l2m2m(const ChiakiFfmpegDecoder *decoder)
+{
+	const char *wrapper = decoder->av_codec ? decoder->av_codec->wrapper_name : NULL;
+	return wrapper && strcmp(wrapper, "v4l2m2m") == 0;
+}
 
 static enum AVCodecID chiaki_codec_av_codec_id(ChiakiCodec codec)
 {
@@ -29,17 +63,28 @@ CHIAKI_EXPORT ChiakiErrorCode chiaki_ffmpeg_decoder_init(ChiakiFfmpegDecoder *de
 		ChiakiCodec codec, unsigned int max_fps, const char *hw_decoder_name, AVBufferRef *hw_device_ctx,
 		ChiakiFfmpegFrameAvailable frame_available_cb, void *frame_available_cb_user)
 {
+	return chiaki_ffmpeg_decoder_init_with_dimensions(decoder, log, codec, max_fps, 0, 0,
+			hw_decoder_name, hw_device_ctx, frame_available_cb, frame_available_cb_user);
+}
+
+CHIAKI_EXPORT ChiakiErrorCode chiaki_ffmpeg_decoder_init_with_dimensions(ChiakiFfmpegDecoder *decoder, ChiakiLog *log,
+		ChiakiCodec codec, unsigned int max_fps, unsigned int width, unsigned int height,
+		const char *hw_decoder_name, AVBufferRef *hw_device_ctx,
+		ChiakiFfmpegFrameAvailable frame_available_cb, void *frame_available_cb_user)
+{
 	ChiakiErrorCode err = chiaki_mutex_init(&decoder->mutex, false);
 	if(err != CHIAKI_ERR_SUCCESS)
 		return err;
 	chiaki_mutex_lock(&decoder->mutex);
+	const bool use_v4l2m2m = hw_decoder_name && strcmp(hw_decoder_name, "v4l2m2m") == 0;
 	decoder->log = log;
 	decoder->frame_available_cb = frame_available_cb;
 	decoder->frame_available_cb_user = frame_available_cb_user;
 	decoder->hdr_enabled = codec == CHIAKI_CODEC_H265_HDR;
 	decoder->frames_lost = 0;
 	decoder->frame_recovered = false;
-	decoder->synthetic_packet_pts = 0;
+	// Keep the first Iris timestamp distinct from an unstamped buffer.
+	decoder->synthetic_packet_pts = use_v4l2m2m ? 1 : 0;
 	decoder->synthetic_framerate = (AVRational){max_fps > 0 ? (int)max_fps : 60, 1};
 	decoder->synthetic_time_base = (AVRational){1, 1000000};
 	decoder->synthetic_frame_duration_us = chiaki_ffmpeg_decoder_default_frame_duration_us(max_fps);
@@ -47,18 +92,37 @@ CHIAKI_EXPORT ChiakiErrorCode chiaki_ffmpeg_decoder_init(ChiakiFfmpegDecoder *de
 	decoder->synthetic_last_sample_time_us = 0;
 	decoder->synthetic_candidate_count = 0;
 
-	decoder->hw_device_ctx = hw_device_ctx ? av_buffer_ref(hw_device_ctx) : NULL;
+	decoder->hw_device_ctx = NULL;
 	decoder->hw_pix_fmt = AV_PIX_FMT_NONE;
+	decoder->av_codec = NULL;
+	decoder->codec_context = NULL;
 
 #if LIBAVCODEC_VERSION_INT < AV_VERSION_INT(58, 10, 100)
 	avcodec_register_all();
 #endif
-	enum AVCodecID av_codec = chiaki_codec_av_codec_id(codec);
-	decoder->av_codec = avcodec_find_decoder(av_codec);
-	if(!decoder->av_codec)
+	if(use_v4l2m2m)
 	{
-		CHIAKI_LOGE(log, "%s Codec not available", chiaki_codec_name(codec));
-		goto error_mutex;
+		const char *name = v4l2m2m_decoder_name(codec);
+		if(!name)
+		{
+			CHIAKI_LOGE(log, "V4L2 M2M decoding requires H.264 or HEVC SDR on Linux");
+			goto error_mutex;
+		}
+		decoder->av_codec = avcodec_find_decoder_by_name(name);
+		if(!decoder->av_codec)
+		{
+			CHIAKI_LOGE(log, "FFmpeg decoder \"%s\" not found", name);
+			goto error_mutex;
+		}
+	}
+	else
+	{
+		decoder->av_codec = avcodec_find_decoder(chiaki_codec_av_codec_id(codec));
+		if(!decoder->av_codec)
+		{
+			CHIAKI_LOGE(log, "%s Codec not available", chiaki_codec_name(codec));
+			goto error_mutex;
+		}
 	}
 
 	decoder->codec_context = avcodec_alloc_context3(decoder->av_codec);
@@ -68,7 +132,24 @@ CHIAKI_EXPORT ChiakiErrorCode chiaki_ffmpeg_decoder_init(ChiakiFfmpegDecoder *de
 		goto error_mutex;
 	}
 
-	if(hw_decoder_name)
+	if(!use_v4l2m2m && hw_device_ctx)
+	{
+		decoder->hw_device_ctx = av_buffer_ref(hw_device_ctx);
+		if(!decoder->hw_device_ctx)
+		{
+			CHIAKI_LOGE(log, "Failed to reference hardware device context");
+			goto error_codec_context;
+		}
+	}
+
+	if(use_v4l2m2m)
+	{
+		// FFmpeg configures both queues before the first source-change event.
+		decoder->codec_context->coded_width = width;
+		decoder->codec_context->coded_height = height;
+		decoder->codec_context->pix_fmt = AV_PIX_FMT_NV12;
+	}
+	else if(hw_decoder_name)
 	{
 		CHIAKI_LOGI(log, "Trying to use hardware decoder \"%s\"", hw_decoder_name);
 		enum AVHWDeviceType type = av_hwdevice_find_type_by_name(hw_decoder_name);
@@ -99,6 +180,11 @@ CHIAKI_EXPORT ChiakiErrorCode chiaki_ffmpeg_decoder_init(ChiakiFfmpegDecoder *de
 			goto error_codec_context;
 		}
 		decoder->codec_context->hw_device_ctx = av_buffer_ref(decoder->hw_device_ctx);
+		if(!decoder->codec_context->hw_device_ctx)
+		{
+			CHIAKI_LOGE(log, "Failed to reference hardware device context");
+			goto error_codec_context;
+		}
 		CHIAKI_LOGI(log, "Using hardware decoder \"%s\" with pix_fmt=%s", hw_decoder_name, av_get_pix_fmt_name(decoder->hw_pix_fmt));
 	}
 
@@ -106,11 +192,16 @@ CHIAKI_EXPORT ChiakiErrorCode chiaki_ffmpeg_decoder_init(ChiakiFfmpegDecoder *de
 	decoder->codec_context->pkt_timebase = decoder->synthetic_time_base;
 	decoder->codec_context->time_base = decoder->synthetic_time_base;
 
-	if(avcodec_open2(decoder->codec_context, decoder->av_codec, NULL) < 0)
+	int open_err = avcodec_open2(decoder->codec_context, decoder->av_codec, NULL);
+	if(open_err < 0)
 	{
-		CHIAKI_LOGE(log, "Failed to open codec context");
+		char error[AV_ERROR_MAX_STRING_SIZE];
+		CHIAKI_LOGE(log, "Failed to open FFmpeg decoder \"%s\": %s", decoder->av_codec->name,
+			av_make_error_string(error, sizeof(error), open_err));
 		goto error_codec_context;
 	}
+	if(use_v4l2m2m)
+		CHIAKI_LOGI(log, "Using hardware decoder \"%s\"", decoder->av_codec->name);
 	chiaki_mutex_unlock(&decoder->mutex);
 	return CHIAKI_ERR_SUCCESS;
 error_codec_context:
@@ -239,10 +330,34 @@ hell:
 	return false;
 }
 
+static int copy_v4l2m2m_frame(AVFrame *frame)
+{
+	// FFmpeg waits for all V4L2 capture buffer references on a resolution change.
+	AVFrame *copy = av_frame_alloc();
+	if(!copy)
+		return AVERROR(ENOMEM);
+	copy->format = frame->format;
+	copy->width = frame->width;
+	copy->height = frame->height;
+	int err = av_frame_get_buffer(copy, 0);
+	if(err >= 0)
+		err = av_frame_copy(copy, frame);
+	if(err >= 0)
+		err = av_frame_copy_props(copy, frame);
+	if(err >= 0)
+	{
+		av_frame_unref(frame);
+		av_frame_move_ref(frame, copy);
+	}
+	av_frame_free(&copy);
+	return err;
+}
+
 CHIAKI_EXPORT ChiakiFfmpegFrame chiaki_ffmpeg_decoder_pull_frame(ChiakiFfmpegDecoder *decoder, int32_t *frames_lost)
 {
 	chiaki_mutex_lock(&decoder->mutex);
 	double synthetic_duration = decoder->synthetic_frame_duration_us / 1000000.0;
+	const bool use_v4l2m2m = uses_v4l2m2m(decoder);
 	// always try to pull as much as possible and return only the very last frame
 	AVFrame *frame_last = NULL;
 	AVFrame *frame = NULL;
@@ -267,6 +382,13 @@ CHIAKI_EXPORT ChiakiFfmpegFrame chiaki_ffmpeg_decoder_pull_frame(ChiakiFfmpegDec
 		{
 			if(r != AVERROR(EAGAIN))
 				CHIAKI_LOGE(decoder->log, "Decoding with FFMPEG failed");
+			av_frame_free(&frame);
+			frame = frame_last;
+			break;
+		}
+		if(use_v4l2m2m && copy_v4l2m2m_frame(frame) < 0)
+		{
+			CHIAKI_LOGE(decoder->log, "Failed to copy V4L2 M2M frame");
 			av_frame_free(&frame);
 			frame = frame_last;
 			break;
@@ -342,6 +464,13 @@ CHIAKI_EXPORT void chiaki_ffmpeg_frame_get_timing(
 
 CHIAKI_EXPORT enum AVPixelFormat chiaki_ffmpeg_decoder_get_pixel_format(ChiakiFfmpegDecoder *decoder)
 {
+	if(uses_v4l2m2m(decoder))
+	{
+		chiaki_mutex_lock(&decoder->mutex);
+		enum AVPixelFormat format = decoder->codec_context->pix_fmt;
+		chiaki_mutex_unlock(&decoder->mutex);
+		return format != AV_PIX_FMT_NONE ? format : AV_PIX_FMT_NV12;
+	}
 	if (decoder->hw_device_ctx) {
 		return decoder->hdr_enabled
 			? AV_PIX_FMT_P010LE

@@ -142,6 +142,9 @@ modules:
       - --enable-encoder=png
       - --enable-libdrm
       - --enable-vulkan
+      - --enable-v4l2-m2m
+      - --enable-decoder=h264_v4l2m2m
+      - --enable-decoder=hevc_v4l2m2m
       - --enable-hwaccel=h264_vaapi
       - --enable-hwaccel=hevc_vaapi
       - --enable-hwaccel=h264_vulkan

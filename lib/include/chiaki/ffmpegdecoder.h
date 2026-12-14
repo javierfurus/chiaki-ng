@@ -52,8 +52,14 @@ struct chiaki_ffmpeg_decoder_t
 	uint8_t synthetic_candidate_count;
 };
 
+/* Checks for a built-in FFmpeg V4L2 M2M decoder. Device availability is separate. */
+CHIAKI_EXPORT bool chiaki_ffmpeg_decoder_v4l2m2m_available(ChiakiCodec codec);
 CHIAKI_EXPORT ChiakiErrorCode chiaki_ffmpeg_decoder_init(ChiakiFfmpegDecoder *decoder, ChiakiLog *log,
 		ChiakiCodec codec, unsigned int max_fps, const char *hw_decoder_name, AVBufferRef *hw_device_ctx,
+		ChiakiFfmpegFrameAvailable frame_available_cb, void *frame_available_cb_user);
+CHIAKI_EXPORT ChiakiErrorCode chiaki_ffmpeg_decoder_init_with_dimensions(ChiakiFfmpegDecoder *decoder, ChiakiLog *log,
+		ChiakiCodec codec, unsigned int max_fps, unsigned int width, unsigned int height,
+		const char *hw_decoder_name, AVBufferRef *hw_device_ctx,
 		ChiakiFfmpegFrameAvailable frame_available_cb, void *frame_available_cb_user);
 CHIAKI_EXPORT void chiaki_ffmpeg_decoder_fini(ChiakiFfmpegDecoder *decoder);
 CHIAKI_EXPORT bool chiaki_ffmpeg_decoder_video_sample_cb(uint8_t *buf, size_t buf_size, int32_t frames_lost, bool frame_recovered, void *user);

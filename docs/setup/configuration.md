@@ -315,6 +315,30 @@ Here are different settings you can use for Chiaki/`chiaki-ng` depending on your
 
         ![Audio/Wifi Settings](images/AudioSettings.png)
 
+### Qualcomm Iris hardware decoding on Linux (SM8250)
+
+In **Settings → Video**, leave **Hardware Decoder** on `auto`. On SM8250 with an
+accessible `qcom-iris-decoder` device, chiaki-ng tries VA-API first through the system's
+[Qualcomm VA-API driver](https://github.com/radxa-pkg/qcom-va-driver).
+If initialization fails, it tries FFmpeg's direct `v4l2m2m` decoder for H.264
+or H.265 SDR, then software. HDR skips the direct decoder.
+
+1. Start a 720p SDR stream. Open the latest session log in the **Log Directory**
+   shown in **Settings → General** and find `First decoded frame`.
+2. Look for `format=vaapi` or `decoder=h264_v4l2m2m` / `decoder=hevc_v4l2m2m`.
+   Both paths use hardware decoding. The direct path copies decoded frames
+   into application memory, so the Zero Copy setting only applies to VA-API
+   on this device. A plain `h264` or `hevc` decoder with `format=yuv420p`
+   indicates software decoding.
+3. Reconnect and try 1080p. If VA-API starts but the picture stays green or
+   freezes, select `v4l2m2m` manually and reconnect with SDR. Automatic fallback
+   only runs during decoder initialization.
+
+The direct option requires FFmpeg built with the corresponding V4L2 M2M decoder
+and read/write access to the Iris video node. Check device names with
+`cat /sys/class/video4linux/video*/name`. On SM8250 use a kernel with the Iris
+startup and restart fixes included in Armada commit `3423480d`.
+
 ### HDR (High Dynamic Range)
 
 HDR is now supported when you select the `H265 HDR (PS5 only)` codec option. For HDR to work you need to:
